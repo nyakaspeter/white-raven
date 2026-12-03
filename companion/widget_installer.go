@@ -22,10 +22,11 @@ import (
 
 	"github.com/nyakaspeter/white-raven/server/runtime"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/mod/semver"
 )
 
 const (
-	releaseAPIURL  = "https://api.github.com/repos/nyakaspeter/white-raven/releases/latest"
+	releaseAPIURL  = "https://api.github.com/repos/nyakaspeter/white-raven/releases"
 	widgetRoot     = "/mtd_rwcommon/widgets/user/WhiteRaven"
 	appSyncAddress = ":80"
 	appSyncWidget  = "WhiteRaven.zip"
@@ -57,8 +58,13 @@ type releaseAsset struct {
 }
 
 type githubRelease struct {
-	TagName string         `json:"tag_name"`
-	Assets  []releaseAsset `json:"assets"`
+	TagName     string         `json:"tag_name"`
+	Name        string         `json:"name"`
+	Body        string         `json:"body"`
+	Draft       bool           `json:"draft"`
+	Prerelease  bool           `json:"prerelease"`
+	PublishedAt time.Time      `json:"published_at"`
+	Assets      []releaseAsset `json:"assets"`
 }
 
 type widgetInstaller struct {
@@ -310,26 +316,25 @@ func (installer *widgetInstaller) StopAppSync() {
 }
 
 func (installer *widgetInstaller) latestAsset(rootless bool) (githubRelease, releaseAsset, error) {
-	request, err := http.NewRequest(http.MethodGet, releaseAPIURL, nil)
+	releases, err := fetchReleases(context.Background(), installer.httpClient, releaseAPIURL)
 	if err != nil {
 		return githubRelease{}, releaseAsset{}, err
 	}
-	request.Header.Set("Accept", "application/vnd.github+json")
-	request.Header.Set("User-Agent", "White-Raven-Companion")
-	response, err := installer.httpClient.Do(request)
-	if err != nil {
-		return githubRelease{}, releaseAsset{}, fmt.Errorf("fetch latest GitHub release: %w", err)
+	var newest githubRelease
+	var selected releaseAsset
+	for _, release := range releases {
+		if release.Draft || release.Prerelease || !widgetReleaseTag.MatchString(release.TagName) {
+			continue
+		}
+		asset, err := selectReleaseAsset(release.Assets, rootless)
+		if err == nil && (newest.TagName == "" || semver.Compare(release.TagName, newest.TagName) > 0) {
+			newest, selected = release, asset
+		}
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return githubRelease{}, releaseAsset{}, fmt.Errorf("fetch latest GitHub release: %s", response.Status)
+	if newest.TagName == "" {
+		return githubRelease{}, releaseAsset{}, errors.New("no published widget release has the requested widget ZIP")
 	}
-	var release githubRelease
-	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&release); err != nil {
-		return githubRelease{}, releaseAsset{}, fmt.Errorf("read latest GitHub release: %w", err)
-	}
-	asset, err := selectReleaseAsset(release.Assets, rootless)
-	return release, asset, err
+	return newest, selected, nil
 }
 
 var widgetAssetPattern = regexp.MustCompile(`^whiteraven-(?:widget-)?(rootless-)?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9a-z.-]+)?\.zip$`)

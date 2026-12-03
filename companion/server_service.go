@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -311,19 +312,16 @@ func (service *ServerService) DownloadUpdate() (string, error) {
 	return startUpdateDownload(service, pending)
 }
 
-// releaseDownloadURL returns the browser download URL for a release asset.
-// The GitHub provider stashes the asset's download URL on the release
-// metadata; the tag-based URL is the fallback.
+// releaseDownloadURL returns the public binary download URL. The framework's
+// github.asset.url metadata is an API endpoint that returns JSON unless the
+// request explicitly asks for application/octet-stream.
 func releaseDownloadURL(release *updater.Release) string {
-	if url, ok := release.Metadata["github.asset.url"].(string); ok && url != "" {
-		return url
-	}
 	tag, _ := release.Metadata["github.release.tag"].(string)
 	if tag == "" {
-		tag = "v" + release.Version
+		tag = "companion-v" + release.Version
 	}
 	return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s",
-		releaseRepository, tag, release.Artifact.Filename)
+		releaseRepository, url.PathEscape(tag), url.PathEscape(release.Artifact.Filename))
 }
 
 // DismissUpdate records the pending release as skipped so the user is not

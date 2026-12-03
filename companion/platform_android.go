@@ -100,11 +100,23 @@ func startUpdateDownload(service *ServerService, release *updater.Release) (stri
 		return "", err
 	}
 	reporter := newAPKProgressReporter(service, response.ContentLength)
-	_, err = io.Copy(io.MultiWriter(out, reporter), response.Body)
-	_ = out.Close()
+	written, err := io.Copy(io.MultiWriter(out, reporter), response.Body)
+	closeErr := out.Close()
 	if err != nil {
 		_ = os.Remove(part)
 		return "", fmt.Errorf("download APK: %w", err)
+	}
+	if closeErr != nil {
+		_ = os.Remove(part)
+		return "", fmt.Errorf("save APK: %w", closeErr)
+	}
+	if release.Artifact.Size > 0 && written != release.Artifact.Size {
+		_ = os.Remove(part)
+		return "", fmt.Errorf("incomplete APK download: received %d bytes, expected %d", written, release.Artifact.Size)
+	}
+	if err := validateAPK(part); err != nil {
+		_ = os.Remove(part)
+		return "", err
 	}
 	if err := os.Rename(part, target); err != nil {
 		return "", err

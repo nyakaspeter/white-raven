@@ -137,7 +137,7 @@ Example using multiple Torznab feeds:
 ### Install Wails v3 and build the desktop companion:
 
 ```sh
-go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.23
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 cd companion
 wails3 build
 ```
@@ -150,6 +150,36 @@ wails3 package GOOS=android
 ```
 
 The build is written to `companion/bin/`. Wails mobile support is currently experimental.
+
+## Automated releases
+
+Widget releases use `vX.Y.Z`; companion releases use `companion-vX.Y.Z` and
+start at `1.0.0`. Each line independently applies Conventional Commit rules:
+`feat:` increments minor, breaking changes increment major, and other
+conventional commits increment patch. Only commits touching that component's
+inputs contribute to its version. Documentation-only changes publish neither.
+
+Widget inputs include `widget/`, `build/`, the shared `server/`, and root Go
+dependencies. Companion inputs include `companion/`, the shared `server/`,
+`build/version/`, and root Go dependencies. Each workflow and its release scripts
+also count as build inputs. Shared changes can therefore release both products.
+
+Widgets publish as soon as both widget packages are built. Each companion
+platform uploads independently to the companion release; a slow or failed macOS
+build does not hold up widgets or the other companion downloads. The companion
+release remains a draft until its first platform download is uploaded.
+
+The companion updater searches stable `companion-v*` releases for the newest
+available download for its platform. Widget installation searches stable `v*`
+releases for the appropriate rooted or rootless ZIP. Both paginate the release
+list and ignore drafts and prereleases. Companion releases are not marked as
+GitHub's latest release, preserving legacy widget download discovery.
+
+The split companion line requires one manual installation for users of the old
+combined release line. Android retains the signing key and uses a higher
+internal version-code range, so it can be installed over the existing app
+without uninstalling or losing configuration.
+
 
 ## Terms of service
 

@@ -1,0 +1,93 @@
+name: widget release
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'widget/**'
+      - 'build/**'
+      - 'server/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/widget-release.yml'
+      - '.github/scripts/next-version.sh'
+      - '.github/scripts/prepare-release.sh'
+      - '.github/scripts/publish-release.sh'
+      - '!**/*.md'
+      - '!**/docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-widget
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+    steps:
+      - name: Check out repository and tags
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Determine release version
+        id: version
+        run: bash .github/scripts/prepare-release.sh widget
+  widgets:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build widget packages
+        run: |
+          go run ./build rootless -version "${{ needs.prepare.outputs.version }}"
+          go run ./build rooted -version "${{ needs.prepare.outputs.version }}"
+      - name: Collect widget packages
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp "build/whiteraven-rootless-${{ needs.prepare.outputs.version }}.zip" \
+            "release-assets/whiteraven-widget-rootless-${{ needs.prepare.outputs.version }}.zip"
+          cp "build/whiteraven-${{ needs.prepare.outputs.version }}.zip" \
+            "release-assets/whiteraven-widget-${{ needs.prepare.outputs.version }}.zip"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: widgets
+          path: release-assets/
+          if-no-files-found: error
+
+  release:
+    needs:
+      - prepare
+      - widgets
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/download-artifact@v7
+        with:
+          name: widgets
+          path: release-assets
+      - name: Publish widget release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+        run: bash .github/scripts/publish-release.sh widget
