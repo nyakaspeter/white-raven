@@ -445,4 +445,9 @@ SceneSubtitleStyle.prototype.handleKeyDown = function (keyCode) {
             }
             break;             
     }
+    // Size, colour and background changes go to #subtext; keep the top box
+    // ({\an8} lines) in step while the user adjusts them.
+    SyncSubtitleBoxStyle();
+    // The position setting changes the area's height; keep the top gap equal.
+    PlaceSubtitleTopRow();
 };

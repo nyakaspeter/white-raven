@@ -372,50 +372,175 @@ function SimilarText(first, second, percent) {
   }
 }
 
-// Thanks to emby.media community and forum for Parse Srt Subtitle
-function ParseSrtSubtitle(data) {
-    var regex = /(\d+)(\r?\n|\r)(\d{2}:\d{2}:\d{2},\d+) --> (\d{2}:\d{2}:\d{2},\d+)/g;
-    data = data.split(regex);
-    data.shift();
+// ASS/SSA override blocks such as {\an8} or {\i1} often survive in SRT files
+// and embedded tracks. Read the numpad alignment (1-9, 2 = bottom centre).
+function SubtitleAlignment(text) {
+    var match = /\{[^}]*\\an([1-9])/.exec(text);
+    return match ? parseInt(match[1], 10) : 2;
+}
 
-    var items = [];
-    for (var i = 0; i < data.length; i += 5) {
-        var tmp = data[i + 4].replace(/\r?\n$|\r$/,'')
-        tmp = tmp.replace(/(<([^>]+)>)/ig,'');
-        tmp = tmp.replace(/\s+$/, '');
-        tmp = tmp.replace(/([^>\r\n]?)(\r\n|\n\r|\r|\n)/g, '$1<br />$2');
-        tmp = tmp.replace(/^<br \/>/, '');
-        tmp = tmp.replace(/<br \/>$/, '');
-        items.push({
-            id: data[i],
-            startTime: timeToMs(data[i + 2]),
-            endTime: timeToMs(data[i + 3]),
-            text: tmp
-        });
+// Turn a raw cue into safe HTML. Only italic, bold and underline survive, from
+// either SRT tags (<i>) or ASS overrides ({\i1}); everything else is escaped or
+// dropped, so a subtitle file can never inject its own markup.
+function SubtitleToHtml(text) {
+    var OPEN = '\u0001', CLOSE = '\u0002';
+    text = String(text).replace(/\u0001|\u0002/g, '')
+        .replace(/<br\s*\/?\s*>/gi, '\n')
+        .replace(/\\N/g, '\n')
+        .replace(/\\h/g, '\u00a0')
+        .replace(/<\s*(\/?)\s*([ibu])(\s[^>]*)?>/gi, function(m, slash, tag) {
+            return OPEN + slash + tag.toLowerCase() + CLOSE;
+        })
+        .replace(/\{\\[^}]*\}/g, function(block) {
+            var out = '';
+            block.replace(/\\([ibu])(\d+)/g, function(m, tag, value) {
+                out += OPEN + (value === '0' ? '/' : '') + tag + CLOSE;
+                return m;
+            });
+            return out;
+        })
+        .replace(/<\/?[a-z][^>]*>/gi, '')
+        .replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, function(m, name) {
+            var named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' }[name.toLowerCase()];
+            if (named) return named;
+            var code = name.charAt(1).toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+            return code > 0 && code < 0x110000 && code !== 1 && code !== 2 ? String.fromCharCode(code) : '';
+        })
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/\u0001(\/?[ibu])\u0002/g, '<$1>')
+        .replace(/^\s+|\s+$/g, '')
+        .replace(/\r\n|\n\r|\r|\n/g, '<br />');
+    return text;
+}
+
+// Draw the cues visible right now in three rows: top ({\an7}-9), middle
+// (4-6) and bottom (1-3). Every cue is its own block with its own
+// left/centre/right alignment, so any number of cues can show at once.
+function RenderSubtitleCues(cues) {
+    var rows = { top: [], middle: [], bottom: [] };
+    var columns = ['left', 'center', 'right'];
+    var style = SubtitleCueStyle();
+    for (var i = 0; i < cues.length; i++) {
+        var align = cues[i].align || 2;
+        rows[align >= 7 ? 'top' : align >= 4 ? 'middle' : 'bottom'].push(
+            '<div class="subline" style="text-align: ' + columns[(align - 1) % 3] + '">' +
+            '<span class="subcue" style="' + style + '">' + cues[i].text + '</span></div>');
+    }
+    var ids = { top: 'subrowtop', middle: 'subrowmiddlecell', bottom: 'subrowbottom' };
+    for (var row in ids) {
+        var box = document.getElementById(ids[row]);
+        if (box) widgetAPI.putInnerHTML(box, rows[row].join(''));
+    }
+}
+
+// The user's subtitle style (size, colour, background) is set inline on the
+// hidden #subtext; each line copies it.
+function SubtitleCueStyle() {
+    var holder = document.getElementById('subtext');
+    return holder ? String(holder.style.cssText).replace(/"/g, '&quot;') : '';
+}
+
+// While the player UI is closed, put the top row as far from the top of the
+// screen as the bottom row is from the bottom; the bottom gap follows the
+// subtitle position setting (the area's height). While the UI is open, keep
+// the top row below the player header. Call after the area's height or
+// 'uiopen' class changes.
+function PlaceSubtitleTopRow() {
+    var area = document.getElementById('subcontainer');
+    var row = document.getElementById('subrowtop');
+    if (!area || !row) return;
+    if (area.className === 'uiopen') {
+        row.style.top = '0px';
+        return;
+    }
+    // Area top 80px, screen 540px, row padding 4px, line top margin 2px:
+    // bottom gap = 464 - height, top gap = 86 + offset.
+    var height = parseInt(area.style.height, 10) || 428;
+    row.style.top = (378 - height) + 'px';
+}
+
+// Call after any change to #subtext's style so lines on screen follow it.
+function SyncSubtitleBoxStyle() {
+    var holder = document.getElementById('subtext');
+    var ids = ['subrowtop', 'subrowmiddlecell', 'subrowbottom'];
+    if (!holder) return;
+    for (var r = 0; r < ids.length; r++) {
+        var box = document.getElementById(ids[r]);
+        var lines = box ? box.getElementsByTagName('span') : [];
+        for (var i = 0; i < lines.length; i++) {
+            if (lines[i].className === 'subcue') lines[i].style.cssText = holder.style.cssText;
+        }
+    }
+}
+
+// Indices of the cues showing at time (ms). Cues are sorted by start time;
+// overlapping cues are allowed, so look back by the longest cue's duration.
+function ActiveSubtitleCues(cues, time) {
+    if (cues.maxDuration == null) {
+        cues.maxDuration = 0;
+        for (var c = 0; c < cues.length; c++) {
+            cues.maxDuration = Math.max(cues.maxDuration, cues[c].endTime - cues[c].startTime);
+        }
+    }
+    var low = 0, high = cues.length;
+    while (low < high) {
+        var mid = (low + high) >> 1;
+        if (cues[mid].startTime <= time) low = mid + 1; else high = mid;
+    }
+    var active = [];
+    for (var i = low - 1; i >= 0 && cues[i].startTime >= time - cues.maxDuration; i--) {
+        if (time < cues[i].endTime) active.unshift(i);
+    }
+    return active;
+}
+
+// "01:02:03,456", "1:02:03.5" or "02:03,456" (no hours) to milliseconds.
+function SubtitleTimeToMs(value) {
+    var parts = value.split(/[,.]/);
+    var hms = parts[0].split(':');
+    var n = hms.length;
+    var ms = parts[1] ? parseInt((parts[1] + '00').slice(0, 3), 10) : 0;
+    return (((n > 2 ? parseInt(hms[n - 3], 10) : 0) * 60 + parseInt(hms[n - 2], 10)) * 60 +
+        parseInt(hms[n - 1], 10)) * 1000 + ms;
+}
+
+// Line-based SRT parser. Tolerates a BOM, "." before milliseconds, one-digit
+// or missing hours, missing cue numbers and missing blank lines between cues.
+function ParseSrtSubtitle(data) {
+    var time = '((?:\\d+:)?\\d{1,2}:\\d{1,2}(?:[,.]\\d{1,3})?)';
+    var timing = new RegExp('^\\s*' + time + '\\s*-->\\s*' + time);
+    var lines = String(data).replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+    var items = [], cue = null;
+
+    function finish() {
+        if (!cue) return;
+        var raw = cue.lines.join('\n');
+        var text = SubtitleToHtml(raw);
+        if (text && cue.endTime > cue.startTime) {
+            items.push({ id: String(items.length + 1), startTime: cue.startTime, endTime: cue.endTime,
+                text: text, align: SubtitleAlignment(raw), order: items.length });
+        }
     }
 
+    for (var i = 0; i < lines.length; i++) {
+        var match = timing.exec(lines[i]);
+        if (match) {
+            finish();
+            cue = { startTime: SubtitleTimeToMs(match[1]), endTime: SubtitleTimeToMs(match[2]), lines: [] };
+        } else if (cue && !(/^\s*\d+\s*$/.test(lines[i]) && i + 1 < lines.length && timing.test(lines[i + 1]))) {
+            cue.lines.push(lines[i]);
+        }
+    }
+    finish();
+
     items.sort(function(a, b) {
-        return a.startTime - b.startTime;
+        return a.startTime - b.startTime || a.order - b.order;
     });
     return items;
 }
-
-var timeToMs = function(val) {
-    var regex = /(\d+):(\d{2}):(\d{2}),(\d{3})/;
-    var parts = regex.exec(val);
-
-    if (parts === null) {
-        return 0;
-    }
-
-    for (var i = 1; i < 5; i++) {
-        parts[i] = parseInt(parts[i], 10);
-        if (isNaN(parts[i])) parts[i] = 0;
-    }
-
-    // hours + minutes + seconds + ms
-    return parts[1] * 3600000 + parts[2] * 60000 + parts[3] * 1000 + parts[4];
-};
 
 // Update current time in headers
 function StartTimeInHeaders() {

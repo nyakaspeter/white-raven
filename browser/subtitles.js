@@ -42,7 +42,9 @@ export function createSubtitleRenderer(onText) {
           if (comma < 0) return;
           start = comma + 1;
         }
-        text = text.slice(start).replace(/\{[^}]*\}/g, '')
+        // Keep {\...} overrides: the widget reads alignment and italic/bold/
+        // underline from them and drops the rest. Drop plain {comments}.
+        text = text.slice(start).replace(/\{(?!\\)[^}]*\}/g, '')
           .replace(/\\[Nn]/g, '\n').replace(/\\h/g, '\u00a0');
       }
       if (!text.trim() || !Number.isFinite(packet.timestamp)) return;

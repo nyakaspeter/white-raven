@@ -21,6 +21,7 @@ ScenePlayerPage.prototype.initialize = function () {
         subtitleIndex: 0,
         subtitleOffset: 0,
         subtitleSeek: 0,
+        subtitleShown: "",
         totalTime: 0,
         
         STOPPED : 0,
@@ -268,8 +269,10 @@ ScenePlayerPage.prototype.initialize = function () {
             autoRatio: false
         });
         Player.tracks = new PlaybackTracks(avplay, function(text) {
-            // Native cues are media data; never interpret them as widget HTML.
-            document.getElementById('subtext').textContent = String(text).replace(/<br\s*\/?\s*>/gi, '\n').replace(/<[^>]*>/g, '');
+            // Native cues are media data: SubtitleToHtml escapes everything
+            // except the italic/bold/underline tags it rebuilds itself.
+            text = String(text);
+            RenderSubtitleCues(text ? [{ text: SubtitleToHtml(text), align: SubtitleAlignment(text) }] : []);
         });
         //alert(Player.AVPlayer);
     };
@@ -550,7 +553,8 @@ ScenePlayerPage.prototype.initialize = function () {
     {
         this.subtitleRequest = (this.subtitleRequest || 0) + 1;
         if (this.tracks) this.tracks.hideSubtitle();
-        widgetAPI.putInnerHTML(document.getElementById('subtext'), '');
+        RenderSubtitleCues([]);
+        this.subtitleShown = '';
         this.subtitleFirsRun = 1;
         this.subtitleState = 0;
         this.subtitleIndex = 0;
@@ -567,60 +571,29 @@ ScenePlayerPage.prototype.initialize = function () {
         this.subtitleOffset = 0;
     }
 
+    // Called on the first tick and after seeks: forget what is on screen so
+    // the next tick redraws from the new position.
     Player.setSubtitleIndex = function(newTime)
     {
-        this.subtitleSeek = 1;
-
-        widgetAPI.putInnerHTML(document.getElementById("subtext"), "");
-        
-        this.subtitleIndex = -1;
-
-        var start = 0;
-        var end = subtitledata.length - 1; 
-        
-        while (start <= end){ 
-            var mid = Math.floor((start + end) / 2); 
-
-            if (mid > 0) {
-                if (subtitledata[mid].startTime <= newTime && subtitledata[mid].endTime >= newTime) {
-                    this.subtitleIndex = mid;
-                    break;
-                } else if (subtitledata[mid-1].endTime < newTime && subtitledata[mid].startTime > newTime) {
-                    this.subtitleIndex = mid;
-                    break;
-                } else if (subtitledata[mid].startTime < newTime) {
-                    start = mid + 1; 
-                } else {
-                    end = mid - 1;
-                }
-            } else {
-                this.subtitleIndex = 0;
-                break;
-            }
-        } 
-       
-        if (this.subtitleIndex == -1) {
-            this.subtitleIndex = subtitledata.length - 1;
-        }
-
+        RenderSubtitleCues([]);
+        this.subtitleShown = '';
         this.subtitleSeek = 0;
-        //alert("ERROR NEWTIME: " + newTime + " INDEX: " + this.subtitleIndex);
     }
 
+    // Runs on every playback tick; touch the DOM only when the set of visible
+    // cues changes (the TVs are slow, and innerHTML never compares equal to
+    // the cue HTML anyway).
     Player.setSubtitleText = function(time)
     {
         time = Math.floor(time) + this.subtitleOffset;
-        if (subtitledata != null && subtitledata.length > 0 && this.subtitleIndex >= 0 && this.subtitleSeek == 0) {
-            if (time >= subtitledata[this.subtitleIndex].endTime) {
-                widgetAPI.putInnerHTML(document.getElementById("subtext"), "");
-                if (subtitledata.length - 1 > this.subtitleIndex){
-                    this.subtitleIndex++;
-                }
-            }
-            if (time >= subtitledata[this.subtitleIndex].startTime && time < subtitledata[this.subtitleIndex].endTime && document.getElementById("subtext").innerHTML != subtitledata[this.subtitleIndex].text) {
-                widgetAPI.putInnerHTML(document.getElementById("subtext"), subtitledata[this.subtitleIndex].text);
-            }
-        }
+        if (subtitledata == null || subtitledata.length == 0 || this.subtitleSeek != 0) return;
+        var active = ActiveSubtitleCues(subtitledata, time);
+        var key = active.join(',');
+        if (key === this.subtitleShown) return;
+        this.subtitleShown = key;
+        var cues = [];
+        for (var i = 0; i < active.length; i++) cues.push(subtitledata[active[i]]);
+        RenderSubtitleCues(cues);
     }
 
     Player.setSubtitleSync = function(offset)
@@ -941,6 +914,8 @@ ScenePlayerPage.prototype.initialize = function () {
     {
         this.isVisible = 1;
         document.getElementById("subcontainer").style.height = '391px';
+        document.getElementById("subcontainer").className = 'uiopen';
+        PlaceSubtitleTopRow();
         document.getElementById("mediaheader").style.display = 'block';
         document.getElementById("mediabar").style.display = 'block';
         /*if (Display.timerID) {
@@ -953,6 +928,8 @@ ScenePlayerPage.prototype.initialize = function () {
     Display.showTimer = function()
     {
         document.getElementById("subcontainer").style.height = '391px';
+        document.getElementById("subcontainer").className = 'uiopen';
+        PlaceSubtitleTopRow();
         document.getElementById("mediaheader").style.display = 'block';
         document.getElementById("mediabar").style.display = 'block';
         if (Display.timerID) {
@@ -962,7 +939,9 @@ ScenePlayerPage.prototype.initialize = function () {
         Display.timerID = setTimeout(function () {
             document.getElementById("mediaheader").style.display = 'none';
             document.getElementById("mediabar").style.display = 'none';
-            document.getElementById("subcontainer").style.height = '428px';
+            document.getElementById("subcontainer").style.height = CSSPixels(saveSettings['subtitleposition']);
+            document.getElementById("subcontainer").className = '';
+            PlaceSubtitleTopRow();
         }, 5000);
 
     }
@@ -1008,6 +987,8 @@ ScenePlayerPage.prototype.initialize = function () {
         document.getElementById("mediaheader").style.display = 'none';
         document.getElementById("mediabar").style.display = 'none';
         document.getElementById("subcontainer").style.height = CSSPixels(saveSettings['subtitleposition']);
+        document.getElementById("subcontainer").className = '';
+        PlaceSubtitleTopRow();
     }
 
     /*************** Performance overlay *******************/
@@ -1370,6 +1351,8 @@ ScenePlayerPage.prototype.initialize = function () {
     this.subcontainer.style.height = CSSPixels(saveSettings['subtitleposition']);
     this.subtext.style.color = saveSettings['subtitlecolor'];
     this.subtext.style.backgroundColor = ColorToRGBA(saveSettings['subtitlebgcolor'], saveSettings['subtitleopacity']);
+    SyncSubtitleBoxStyle();
+    PlaceSubtitleTopRow();
 }
 
 ScenePlayerPage.prototype.handleShow = function (data) {
@@ -1418,7 +1401,8 @@ ScenePlayerPage.prototype.handleHide = function () {
     this.ThreeD.disable();
     ScenePlayerPage.prototype.SetZIndex("hidden", 500);
     document.getElementById("ProgressBar").style.visibility = 'hidden';
-    widgetAPI.putInnerHTML(document.getElementById("subtext"), "");
+    RenderSubtitleCues([]);
+    this.Player.subtitleShown = '';
     document.getElementById("subcontainer").style.visibility = 'hidden';
     
     downloadprogress = false;
